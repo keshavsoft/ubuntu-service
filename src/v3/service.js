@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parseServiceFile, detectPort } from "../v2/parser.js";
-import { getServiceLiveStatus } from "../v1/systemctl.js";
+import { execSync } from "node:child_process";
 
 export const DEFAULT_SYSTEMD_DIRS = [
     "/etc/systemd/system",
@@ -9,6 +8,106 @@ export const DEFAULT_SYSTEMD_DIRS = [
     "/usr/lib/systemd/system",
     "/lib/systemd/system"
 ];
+
+function parseServiceFile(filePath) {
+    if (!fs.existsSync(filePath)) return null;
+    const content = fs.readFileSync(filePath, "utf-8");
+    const lines = content.split(/\r?\n/);
+    const result = { Unit: {}, Service: {}, Install: {}, raw: content };
+    let currentSection = null;
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+
+        const sectionMatch = line.match(/^\[(.*?)\]$/);
+        if (sectionMatch) {
+            currentSection = sectionMatch[1];
+            if (!result[currentSection]) result[currentSection] = {};
+            continue;
+        }
+
+        const eqIdx = line.indexOf("=");
+        if (eqIdx !== -1 && currentSection) {
+            const key = line.slice(0, eqIdx).trim();
+            let value = line.slice(eqIdx + 1).trim();
+            if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+                value = value.slice(1, -1);
+            }
+            if (result[currentSection][key] !== undefined) {
+                if (Array.isArray(result[currentSection][key])) {
+                    result[currentSection][key].push(value);
+                } else {
+                    result[currentSection][key] = [result[currentSection][key], value];
+                }
+            } else {
+                result[currentSection][key] = value;
+            }
+        }
+    }
+    return result;
+}
+
+function getServiceLiveStatus(unitName) {
+    try {
+        execSync("which systemctl", { stdio: "pipe" });
+    } catch {
+        return {
+            available: false,
+            activeState: "unknown",
+            subState: "unknown",
+            pid: null,
+            memory: null,
+            uptime: null,
+            raw: "systemctl not available on this platform"
+        };
+    }
+
+    try {
+        const showOutput = execSync(
+            `systemctl show ${unitName} --property=ActiveState,SubState,MainPID,ExecMainStartTimestamp,MemoryCurrent`,
+            { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
+        );
+
+        const props = {};
+        for (const line of showOutput.split(/\r?\n/)) {
+            const eq = line.indexOf("=");
+            if (eq !== -1) props[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+        }
+
+        const activeState = props.ActiveState || "unknown";
+        const subState = props.SubState || "unknown";
+        const mainPid = props.MainPID ? parseInt(props.MainPID, 10) : 0;
+
+        let memoryFormatted = null;
+        if (props.MemoryCurrent && props.MemoryCurrent !== "[not set]") {
+            const bytes = parseInt(props.MemoryCurrent, 10);
+            if (!isNaN(bytes) && bytes > 0) {
+                memoryFormatted = (bytes / (1024 * 1024)).toFixed(1) + " MB";
+            }
+        }
+
+        return {
+            available: true,
+            isActive: activeState === "active",
+            activeState,
+            subState,
+            pid: mainPid > 0 ? mainPid : null,
+            memory: memoryFormatted,
+            uptime: props.ExecMainStartTimestamp || null
+        };
+    } catch (error) {
+        return {
+            available: true,
+            isActive: false,
+            activeState: "error",
+            subState: "error",
+            pid: null,
+            memory: null,
+            error: error.message
+        };
+    }
+}
 
 function readPortFromEnvPath(envPath) {
     if (!envPath || typeof envPath !== "string") return null;
@@ -63,9 +162,11 @@ function resolvePortWithSource(parsedConfig, workingDir) {
         }
     }
 
-    const fallbackPort = detectPort(parsedConfig, workingDir);
-    if (fallbackPort) {
-        return { port: fallbackPort, portSource: "WorkingDirectory/.env" };
+    if (workingDir) {
+        const port = readPortFromEnvPath(path.join(workingDir, ".env"));
+        if (port) {
+            return { port, portSource: "WorkingDirectory/.env" };
+        }
     }
 
     return { port: null, portSource: null };
