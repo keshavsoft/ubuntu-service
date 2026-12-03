@@ -1,13 +1,11 @@
 {
   "name": "ubuntu-service",
-  "version": "1.2.1",
-  "description": "Context-aware CLI to identify, inspect, restart, and view logs of the single systemd service running in the current directory on an Ubuntu VPS.",
+  "version": "3.1.1",
+  "description": "Single-domain systemd service inspector for an Ubuntu VPS (v3 requires an explicit domain parameter).",
   "type": "module",
   "main": "./src/index.js",
   "exports": {
-    ".": "./src/index.js",
-    "./v1": "./src/v1/index.js",
-    "./v2": "./src/v2/index.js"
+    ".": "./src/index.js"
   },
   "bin": {
     "ubuntu-service": "bin/index.js",
@@ -23,8 +21,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "ubuntu-service-detect": "file:../ubuntu-service-detect",
-    "ubuntu-service-restart": "file:../ubuntu-service-restart"
+    "ubuntu-service-detect": "^1.0.0",
+    "ubuntu-service-restart": "^1.0.0"
   },
   "keywords": [
     "ubuntu",
